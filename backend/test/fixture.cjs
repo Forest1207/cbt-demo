@@ -6,10 +6,10 @@ const root = path.resolve(__dirname,"..");
 const config = JSON.parse(fs.readFileSync(path.join(root,"wrangler.jsonc"),"utf8"));
 const origin = "https://forest1207.github.io";
 const url = "https://cbt-worker.invalid/v1/reframe";
-const endpoint = "https://discovery-api.intern-ai.org.cn/v1/chat/completions";
-const sample = (caseId=5) => {const requestId=randomUUID();return {caseId,requestId,verification:"test."+caseId+"."+requestId}};
+const endpoint = "https://api.deepseek.com/beta/completions";
+const sample = (caseId=5,model="deepseek-flash") => {const requestId=randomUUID();return {caseId,requestId,model,verification:"test."+caseId+"."+model+"."+requestId}};
 const random = ()=>randomBytes(32).toString("base64url");
-const answer = (content) => MockResponse.json({choices:[{finish_reason:"stop",message:{content,reasoning_content:"private-analysis"}}]});
+const answer = (content) => MockResponse.json({choices:[{finish_reason:"stop",text:content,logprobs:{tokens:["not-to-be-returned"]}}]});
 
 function create({enable=true,overrides={},reply,verifyReply,clockStep=0,rate=null}={}) {
   // Ephemeral test fixtures, never read credentials or write their values.
@@ -29,7 +29,7 @@ function create({enable=true,overrides={},reply,verifyReply,clockStep=0,rate=nul
   const mf = new Miniflare({
     modules,modulesRoot:dir,cf:false,compatibilityDate:config.compatibility_date,
     host:"127.0.0.1",port:0,verbose:false,
-    bindings:{...config.vars,TOKENPLAN_API_KEY:token,TURNSTILE_SECRET_KEY:code,
+    bindings:{...config.vars,DEEPSEEK_API_KEY:token,TURNSTILE_SECRET_KEY:code,
        ...(enable ? {GENERATION_ENABLED:"1"} : {}),...overrides},
     durableObjects:{CLASS_LIMIT:{className:"ClassLimit",useSQLite:true}},
     ratelimits:{REQUEST_LIMIT:{simple:rate||config.ratelimits[0].simple}},
@@ -40,9 +40,9 @@ function create({enable=true,overrides={},reply,verifyReply,clockStep=0,rate=nul
         const obj=await r.json();
         const parts=obj.response.split(".");
         checks.push({separate:obj.secret===code&&!r.headers.has("Authorization")&&
-          !("messages" in obj)&&!JSON.stringify(obj).includes(token)});
+          !("prompt" in obj)&&!JSON.stringify(obj).includes(token)});
         const result={success:parts[0]==="test",hostname:"forest1207.github.io",
-          action:"cbt_reframe",cdata:"case_"+parts[1]+"_"+parts[2]};
+          action:"cbt_reframe",cdata:"case_"+parts[1]+"_"+parts[2]+"_"+parts[3]};
         return verifyReply ? verifyReply(result) : MockResponse.json(result);
       }
       const event={url:r.url, method:r.method, auth:r.headers.get("Authorization")==="Bearer "+token,

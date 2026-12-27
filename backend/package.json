@@ -1,5 +1,5 @@
 {
-  "name": "cbt-intern-public",
+  "name": "cbt-deepseek-public",
   "private": true,
   "type": "module",
   "engines": {"node": ">=22"},

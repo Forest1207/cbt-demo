@@ -26,11 +26,11 @@ test("packaged deployment is locked even with both secrets present",async t=>{
   assert.equal(f.calls.length,0);
 });
 for (const [name,changes] of [
-  ["missing model key",{TOKENPLAN_API_KEY:""}],
+  ["missing model key",{DEEPSEEK_API_KEY:""}],
   ["empty Turnstile secret",{TURNSTILE_SECRET_KEY:""}],
   ["short Turnstile secret",{TURNSTILE_SECRET_KEY:"short"}],
   ["ambiguous switch",{GENERATION_ENABLED:"true"}],
-  ["shared secret for both roles",(()=>{const value=random();return {TOKENPLAN_API_KEY:value,TURNSTILE_SECRET_KEY:value}})()]
+  ["shared secret for both roles",(()=>{const value=random();return {DEEPSEEK_API_KEY:value,TURNSTILE_SECRET_KEY:value}})()]
 ]) {
   test("fails closed with "+name, async t=>{
     const f=setup(t,{overrides:changes});
@@ -59,11 +59,11 @@ test("exact Pages origin, restricted preflight, no credentials from cookies, no 
   await check(await f.request({...sample(),verification:random()}),403);
   assert.equal(f.calls.length,0);
 });
-test("schema rejects custom cases, models, URLs, malicious extra keys, corrupt and large bodies",async t=>{
+test("schema rejects custom cases, unknown models, URLs, malicious extra keys, corrupt and large bodies",async t=>{
   const f=setup(t,{rate:limited});
   const s=sample();
   for (const data of [null,[],{},42,"{"," ",{...s,prompt:"example"},{...s,url:"https://example.invalid"},
-    {...s,model:"other"},{...s,messages:[]},{...s,requestId:"1"},...[-1,8,"5",1.5,null,true].map(sample)]) {
+    {...s,model:"other"},{...s,messages:[]},{...s,requestId:"1"},...[-1,8,"5",1.5,null,true].map(x=>sample(x))]) {
     await check(await f.request(data),400,"invalid_request");
   }
   await check(await f.request("a".repeat(2401)),413,"invalid_request");
@@ -83,20 +83,20 @@ test("all eight exact prompts, pinned route and no private headers or analysis r
     const input=sample(i);
     const r=await f.request(input);
     assert.equal(r.headers.get("access-control-allow-origin"),origin);
-    assert.deepEqual(await check(r,200),{caseId:i,requestId:input.requestId,model:"intern-s2",text:"Demo response."});
+    assert.deepEqual(await check(r,200),{caseId:i,requestId:input.requestId,model:"deepseek-flash",text:"Demo response."});
     const out=f.calls[i];
     assert.equal(out.url,endpoint);
     assert.equal(out.method,"POST");
     assert.equal(out.auth && out.separate,true);
     assert.equal(out.type,"application/json");
-    assert.equal(out.payload.model,"intern-s2");
+    assert.equal(out.payload.model,"deepseek-flash");
     assert.equal(out.payload.top_p,0.6);
-    assert.equal(out.payload.max_tokens,2048);
-    assert.deepEqual(Object.keys(out.payload).sort(),["max_tokens","messages","model","stream","top_p"]);
+    assert.equal(out.payload.max_tokens,256);
+    assert.deepEqual(Object.keys(out.payload).sort(),["logprobs","max_tokens","model","prompt","stop","stream","top_p"]);
     assert.equal(out.payload.stream,false);
-    assert.equal(out.payload.messages.length,2);
-    assert.equal(out.payload.messages[0].role,"system");
-    assert.deepEqual(out.payload.messages[1],{role:"user",content:ref[i]});
+    assert.equal(out.payload.prompt,ref[i]);
+    assert.equal(out.payload.logprobs,5);
+    assert.deepEqual(out.payload.stop,["\n"]);
     assert.equal("tools" in out.payload,false);
   }
   assert.equal(f.calls.length,8);assert.ok(f.checks.length===8&&f.checks.every(x=>x.separate));
@@ -109,38 +109,32 @@ test("twelve simultaneous clicks with identical request ID cause one simulated c
   assert.equal(responses.filter(r=>r.status===409).length,11);
   assert.equal(f.calls.length,1);
 });
-test("simultaneous distinct requests respect the shared rolling minute budget",async t=>{
-  const f=setup(t);
-  const responses=await Promise.all(Array.from({length:12},()=>f.request()));
-  assert.equal(responses.filter(r=>r.status===200).length,4);
-  assert.equal(responses.filter(r=>r.status===429).length,8);
-  for(const r of responses.filter(r=>r.status===429)){
-    assert.ok(Number(r.headers.get("retry-after"))>0);
-    await check(r,429,"class_limit");
-  }
-  assert.equal(f.calls.length,4);
+test("32 distinct verified requests have no shared class quota",async t=>{
+  const f=setup(t,{rate:limited});
+  const results=await Promise.all(Array.from({length:32},()=>f.request()));
+  for(const r of results) await check(r,200);
+  assert.equal(f.calls.length,32);
 });
-test("rolling day budget, then expiry of the first slot using an isolated virtual clock",async t=>{
-  const f=setup(t,{rate:limited,clockStep:3_500_000});
-  for (let i=0;i<24;i++) await check(await f.request(),200);
-  const r=await f.request();
-  await check(r,429,"class_limit");
-  assert.ok(Number(r.headers.get("retry-after"))>60);
-  assert.equal(f.calls.length,24);
-  await check(await f.request(),200);
-  assert.equal(f.calls.length,25);
+test("Pro is independently verified and an old ID expires after one day",async t=>{
+  const f=setup(t,{rate:limited,clockStep:86_400_100});
+  const input=sample(5,"deepseek-v4-pro");
+  await check(await f.request({...input,model:"deepseek-flash"}),403);
+  assert.equal((await check(await f.request(input),200)).model,"deepseek-v4-pro");
+  assert.equal(f.calls[0].payload.model,"deepseek-v4-pro");
+  await check(await f.request(input),200);
+  assert.equal(f.calls.length,2);
 });
 test("no redirects, retries, debugging payloads, secrets, incomplete answers or oversized upstream bodies",async t=>{
   const replies=[
     ({token})=>new MockResponse(token,{status:401}),
     ()=>new MockResponse(null,{status:307,headers:{Location:"https://redirect.invalid/"}}),
     ()=>new MockResponse("not JSON",{headers:{"Content-Type":"application/json"}}),
-    ()=>MockResponse.json({choices:[{finish_reason:"length",message:{content:"partial"}}]}),
+    ()=>MockResponse.json({choices:[{finish_reason:"length",text:"partial"}]}),
     ()=>answer("<think>private"),
     ()=>answer("first\nsecond"),
     ({code})=>answer(code),
     ({token})=>answer(token),
-    ()=>answer("x".repeat(66000)),
+    ()=>answer("x".repeat(270000)),
     ()=>MockResponse.json({error:{message:"vendor-private-error"}}),
     ()=>new MockResponse(null,{status:429}),
     ()=>new MockResponse(null,{status:400}),

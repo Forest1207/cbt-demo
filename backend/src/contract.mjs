@@ -1,18 +1,8 @@
-export const MODEL = "intern-s2";
-export const ENDPOINT = "https://discovery-api.intern-ai.org.cn/v1/chat/completions";
+export const MODEL = "deepseek-flash";
+export const MODELS = Object.freeze([MODEL,"deepseek-v4-pro"]);
+export const ENDPOINT = "https://api.deepseek.com/beta/completions";
 export const PAGES_ORIGIN = "https://forest1207.github.io";
-export const INSTRUCTION = "Complete the last Rational Response in the same style as the examples. Return only one concise English reframe in the first person, without a heading, explanation, or analysis.";
-export const MAX_TOKENS = 2048;
-
-export function payload(prompt) {
-  return {
-    model: MODEL,
-    messages: [
-      { role: "system", content: INSTRUCTION },
-      { role: "user", content: prompt }
-    ],
-    top_p: 0.6,
-    max_tokens: MAX_TOKENS,
-    stream: false
-  };
+export function payload(prompt,model=MODEL) {
+  if(!MODELS.includes(model)) throw new TypeError("Unsupported model");
+  return {model,prompt,max_tokens:256,top_p:0.6,logprobs:5,stop:["\n"],stream:false};
 }

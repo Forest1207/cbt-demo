@@ -1,5 +1,5 @@
 import prompts from "./cases.mjs";
-import { payload, PAGES_ORIGIN, ENDPOINT, MODEL } from "./contract.mjs";
+import { payload, PAGES_ORIGIN, ENDPOINT, MODELS } from "./contract.mjs";
 import { validID } from "./quota.mjs";
 export { ClassLimit } from "./quota.mjs";
 
@@ -9,7 +9,7 @@ const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const jsonType = (s) => /^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test(s || "");
 
 function ready(env) {
-  const key=env.TOKENPLAN_API_KEY, secret=env.TURNSTILE_SECRET_KEY;
+  const key=env.DEEPSEEK_API_KEY, secret=env.TURNSTILE_SECRET_KEY;
   return env.GENERATION_ENABLED==="1" && typeof key==="string" && typeof secret==="string" &&
     /^[\x21-\x7e]{16,512}$/.test(key) && /^[\x21-\x7e]{16,512}$/.test(secret) &&
     key!==secret && !!env.REQUEST_LIMIT && !!env.CLASS_LIMIT;
@@ -31,7 +31,7 @@ async function verified(input,env,ip) {
     }
     const v=await readLimited(r,8192);
     return v.success===true && v.hostname==="forest1207.github.io" && v.action==="cbt_reframe"
-      && v.cdata==="case_"+input.caseId+"_"+input.requestId;
+      && v.cdata==="case_"+input.caseId+"_"+input.model+"_"+input.requestId;
   }catch{return false}
   finally{clearTimeout(timer)}
 }
@@ -84,17 +84,17 @@ async function readLimited(message, maxBytes) {
 
 function validCase(x) {
   return x!==null && typeof x==="object" && !Array.isArray(x)
-    && Object.keys(x).sort().join(",")==="caseId,requestId,verification"
+    && Object.keys(x).sort().join(",")==="caseId,model,requestId,verification" && MODELS.includes(x.model)
     && typeof x.verification==="string" && /^[\x21-\x7e]{1,2048}$/.test(x.verification)
     && Number.isInteger(x.caseId) && x.caseId>=0 && x.caseId<prompts.length && validID(x.requestId);
 }
 function answer(data,env) {
-  const ch = data?.choices?.[0], text = ch?.message?.content;
+  const ch = data?.choices?.[0], text = ch?.text;
   if (ch?.finish_reason!=="stop" || typeof text!=="string") return null;
   const line = text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i,"")
     .replace(/^\s*Rational Response:\s*/i,"").trim();
   if (!line || line.length>1200 || /[\u0000-\u001f\u007f]|<\/?(?:think|analysis|reasoning)\b/i.test(line)
-      || line.includes(env.TOKENPLAN_API_KEY) || line.includes(env.TURNSTILE_SECRET_KEY)) return null;
+      || line.includes(env.DEEPSEEK_API_KEY) || line.includes(env.TURNSTILE_SECRET_KEY)) return null;
   return line;
 }
 
@@ -104,8 +104,8 @@ async function generate(input,env) {
   try {
     const result = await fetch(ENDPOINT,{
       method:"POST",redirect:"manual",signal:controller.signal,
-      headers:{"Authorization":"Bearer "+env.TOKENPLAN_API_KEY,"Content-Type":"application/json"},
-      body:JSON.stringify(payload(prompts[input.caseId]))
+      headers:{"Authorization":"Bearer "+env.DEEPSEEK_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify(payload(prompts[input.caseId],input.model))
     });
     if (result.status!==200 || !jsonType(result.headers.get("Content-Type"))) {
       if (result.body) await result.body.cancel();
@@ -113,12 +113,12 @@ async function generate(input,env) {
         402:"model_quota",403:"model_access",429:"model_busy"})[result.status];
       return response(502,{error:reason||"model_unavailable"},true);
     }
-    const data=await readLimited(result,65_536);
+    const data=await readLimited(result,262_144);
     if (data?.choices?.[0]?.finish_reason==="length")
       return response(502,{error:"answer_truncated"},true);
     const text = answer(data,env);
     if (!text) return response(502,{error:"no_answer"},true);
-    return response(200,{caseId:input.caseId,requestId:input.requestId,model:MODEL,text},true);
+    return response(200,{caseId:input.caseId,requestId:input.requestId,model:input.model,text},true);
   } catch {
     return controller.signal.aborted
       ? response(504,{error:"timeout"},true)
@@ -152,7 +152,6 @@ async function route(req,env) {
   const quota = env.CLASS_LIMIT.get(env.CLASS_LIMIT.idFromName("cbt-classroom"));
   const grant = await quota.reserve(input.requestId);
   if (grant.status===409) return response(409,{error:"duplicate"},true);
-  if (grant.status===429) return response(429,{error:"class_limit"},true,{"Retry-After":String(grant.wait)});
   if (grant.status!==200) return response(503,{error:"disabled"},true);
   return generate(input,env);
 }
