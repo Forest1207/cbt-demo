@@ -1,0 +1,9 @@
+.dev.vars*
+.env*
+.wrangler/
+node_modules/
+src/cases.mjs
+dist/
+*.log
+*.pem
+*.key

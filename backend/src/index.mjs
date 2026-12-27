@@ -1,0 +1,159 @@
+import prompts from "./cases.mjs";
+import { payload, PAGES_ORIGIN, ENDPOINT, MODEL } from "./contract.mjs";
+import { validID } from "./quota.mjs";
+export { ClassLimit } from "./quota.mjs";
+
+const GENERATE = "/v1/reframe";
+const BODY_LIMIT = 2400;
+const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+const jsonType = (s) => /^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test(s || "");
+
+function ready(env) {
+  const key=env.TOKENPLAN_API_KEY, secret=env.TURNSTILE_SECRET_KEY;
+  return env.GENERATION_ENABLED==="1" && typeof key==="string" && typeof secret==="string" &&
+    /^[\x21-\x7e]{16,512}$/.test(key) && /^[\x21-\x7e]{16,512}$/.test(secret) &&
+    key!==secret && !!env.REQUEST_LIMIT && !!env.CLASS_LIMIT;
+}
+async function verified(input,env,ip) {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),7000);
+  try {
+    const message={secret:env.TURNSTILE_SECRET_KEY,response:input.verification};
+    if(ip && ip!=="unknown") message.remoteip=ip;
+    const r=await fetch(SITEVERIFY,{
+      method:"POST",redirect:"manual",signal:controller.signal,
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(message)
+    });
+    if (r.status!==200 || !jsonType(r.headers.get("Content-Type"))) {
+      if(r.body) await r.body.cancel();
+      return false;
+    }
+    const v=await readLimited(r,8192);
+    return v.success===true && v.hostname==="forest1207.github.io" && v.action==="cbt_reframe"
+      && v.cdata==="case_"+input.caseId+"_"+input.requestId;
+  }catch{return false}
+  finally{clearTimeout(timer)}
+}
+
+function response(status, body, cors=false, extra={}) {
+  const headers = new Headers({
+    "Cache-Control":"no-store",
+    "Content-Type":"application/json; charset=utf-8",
+    "X-Content-Type-Options":"nosniff",
+    "Referrer-Policy":"no-referrer",
+    "Vary":"Origin",
+    ...extra
+  });
+  if (cors) headers.set("Access-Control-Allow-Origin", PAGES_ORIGIN);
+  return new Response(status===204 ? null : JSON.stringify(body), {status,headers});
+}
+function preflight(req) {
+  const requested = (req.headers.get("Access-Control-Request-Headers")||"")
+    .toLowerCase().split(",").map(x=>x.trim()).sort().join(",");
+  if (req.headers.get("Access-Control-Request-Method")!=="POST" || requested!=="content-type")
+    return response(403,{error:"denied"});
+  return response(204,null,true,{
+    "Access-Control-Allow-Methods":"POST",
+    "Access-Control-Allow-Headers":"Content-Type",
+    "Access-Control-Max-Age":"300",
+    "Vary":"Origin, Access-Control-Request-Headers, Access-Control-Request-Method"
+  });
+}
+
+async function readLimited(message, maxBytes) {
+  if (Number(message.headers.get("Content-Length")) > maxBytes) throw new RangeError();
+  if (!message.body) throw new SyntaxError();
+  const reader = message.body.getReader();
+  const decoder = new TextDecoder("utf-8",{fatal:true});
+  let n=0, raw="";
+  try {
+    while (true) {
+      const {done,value}=await reader.read();
+      if (done) break;
+      n += value.byteLength;
+      if (n>maxBytes) throw new RangeError();
+      raw += decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(raw+decoder.decode());
+  } catch(e) {
+    try { await reader.cancel(); } catch {}
+    throw e;
+  } finally { reader.releaseLock(); }
+}
+
+function validCase(x) {
+  return x!==null && typeof x==="object" && !Array.isArray(x)
+    && Object.keys(x).sort().join(",")==="caseId,requestId,verification"
+    && typeof x.verification==="string" && /^[\x21-\x7e]{1,2048}$/.test(x.verification)
+    && Number.isInteger(x.caseId) && x.caseId>=0 && x.caseId<prompts.length && validID(x.requestId);
+}
+function answer(data,env) {
+  const ch = data?.choices?.[0], text = ch?.message?.content;
+  if (ch?.finish_reason!=="stop" || typeof text!=="string") return null;
+  const line = text.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i,"")
+    .replace(/^\s*Rational Response:\s*/i,"").trim();
+  if (!line || line.length>1200 || /[\u0000-\u001f\u007f]|<\/?(?:think|analysis|reasoning)\b/i.test(line)
+      || line.includes(env.TOKENPLAN_API_KEY) || line.includes(env.TURNSTILE_SECRET_KEY)) return null;
+  return line;
+}
+
+async function generate(input,env) {
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(),30_000);
+  try {
+    const result = await fetch(ENDPOINT,{
+      method:"POST",redirect:"manual",signal:controller.signal,
+      headers:{"Authorization":"Bearer "+env.TOKENPLAN_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify(payload(prompts[input.caseId]))
+    });
+    if (result.status!==200 || !jsonType(result.headers.get("Content-Type"))) {
+      if (result.body) await result.body.cancel();
+      return response(502,{error:"model_unavailable"},true);
+    }
+    const text = answer(await readLimited(result,65_536),env);
+    if (!text) return response(502,{error:"no_answer"},true);
+    return response(200,{caseId:input.caseId,requestId:input.requestId,model:MODEL,text},true);
+  } catch {
+    return controller.signal.aborted
+      ? response(504,{error:"timeout"},true)
+      : response(502,{error:"model_unavailable"},true);
+  } finally { clearTimeout(timer); }
+}
+
+async function route(req,env) {
+  const url = new URL(req.url);
+  const origin = req.headers.get("Origin");
+  const allowed = origin===PAGES_ORIGIN;
+  if (url.protocol!=="https:" || url.search || url.hash) return response(400,{error:"invalid_url"});
+  if (url.pathname==="/health" && req.method==="GET") {
+    return response(200,{ok:true,enabled:ready(env)},allowed);
+  }
+  if (url.pathname!==GENERATE) return response(404,{error:"not_found"});
+  if (!allowed) return response(403,{error:"denied"});
+  if (req.method==="OPTIONS") return preflight(req);
+  if (req.method!=="POST") return response(405,{error:"method"},true,{"Allow":"POST, OPTIONS"});
+  if (!ready(env)) return response(503,{error:"disabled"},true);
+  if (!jsonType(req.headers.get("Content-Type")) || req.headers.has("Content-Encoding"))
+    return response(415,{error:"json_required"},true);
+  const peer = req.headers.get("CF-Connecting-IP")||"unknown";
+  const {success} = await env.REQUEST_LIMIT.limit({key:"class:"+peer});
+  if (!success) return response(429,{error:"rate_limited"},true,{"Retry-After":"60"});
+  let input;
+  try { input = await readLimited(req,BODY_LIMIT); }
+  catch(e) { return response(e instanceof RangeError ? 413 : 400,{error:"invalid_request"},true); }
+  if (!validCase(input)) return response(400,{error:"invalid_request"},true);
+  if (!(await verified(input,env,peer))) return response(403,{error:"verification_failed"},true);
+  const quota = env.CLASS_LIMIT.get(env.CLASS_LIMIT.idFromName("cbt-classroom"));
+  const grant = await quota.reserve(input.requestId);
+  if (grant.status===409) return response(409,{error:"duplicate"},true);
+  if (grant.status===429) return response(429,{error:"class_limit"},true,{"Retry-After":String(grant.wait)});
+  if (grant.status!==200) return response(503,{error:"disabled"},true);
+  return generate(input,env);
+}
+export default {
+  async fetch(req,env) {
+    try { return await route(req,env); }
+    catch { return response(503,{error:"unavailable"},req.headers.get("Origin")===PAGES_ORIGIN); }
+  }
+};

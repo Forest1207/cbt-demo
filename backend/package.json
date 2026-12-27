@@ -1,0 +1,16 @@
+{
+  "name": "cbt-intern-public",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "prepare:cases": "node tools/prepare.mjs",
+    "pretest": "node tools/prepare.mjs",
+    "test": "node --test test/worker.test.cjs",
+    "dry-run": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260515.0",
+    "wrangler": "4.92.0"
+  }
+}

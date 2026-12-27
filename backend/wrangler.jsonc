@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cbt-intern-reframe",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": true,
+  "build": {"command": "node tools/prepare.mjs"},
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": false },
+  "vars": { "GENERATION_ENABLED": "0" },
+  "durable_objects": {
+    "bindings": [{ "name": "CLASS_LIMIT", "class_name": "ClassLimit" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClassLimit"] }],
+  "ratelimits": [
+    {
+      "name": "REQUEST_LIMIT",
+      "namespace_id": "81720962",
+      "simple": { "limit": 15, "period": 60 }
+    }
+  ]
+}
