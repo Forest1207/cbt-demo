@@ -59,17 +59,75 @@ test("exact Pages origin, restricted preflight, no credentials from cookies, no 
   await check(await f.request({...sample(),verification:random()}),403);
   assert.equal(f.calls.length,0);
 });
-test("schema rejects custom cases, unknown models, URLs, malicious extra keys, corrupt and large bodies",async t=>{
+test("schema rejects incomplete custom cases, unknown models, URLs, malicious extra keys, corrupt and large bodies",async t=>{
   const f=setup(t,{rate:limited});
   const s=sample();
   for (const data of [null,[],{},42,"{"," ",{...s,prompt:"example"},{...s,url:"https://example.invalid"},
     {...s,model:"other"},{...s,messages:[]},{...s,requestId:"1"},...[-1,8,"5",1.5,null,true].map(x=>sample(x))]) {
     await check(await f.request(data),400,"invalid_request");
   }
-  await check(await f.request("a".repeat(2401)),413,"invalid_request");
+  await check(await f.request("a".repeat(18433)),413,"invalid_request");
   await check(await f.request(s,{headers:{"Content-Type":"text/plain"}}),415);
   await check(await f.request(s,{headers:{"Content-Encoding":"gzip"}}),415);
   assert.equal(f.calls.length,0);
+});
+async function customRequest(custom,model="deepseek-flash") {
+  const {study}=await import("../src/cases.mjs");
+  const {createHash}=require("node:crypto");
+  const {requestId}=sample();
+  const lines=custom.ids.slice().sort((a,b)=>a-b).map((id,j)=>{
+    const [s,t,r]=study.items[id];
+    return ["Situation: "+s,"Distorted Thought: "+t,"Rational Response: "+r[study.selected[j]],"",""].join("\n");
+  });
+  const prompt=lines.join("")+"\n\nSituation: "+custom.s+"\nDistorted Thought: "+custom.t+"\nRational Response:";
+  const digest=createHash("sha256").update(JSON.stringify([requestId,model,prompt])).digest("hex");
+  return {prompt,input:{requestId,caseId:-1,model,custom,verification:"test.custom_"+digest}};
+}
+test("fresh text in both languages uses exactly five canonical examples on either model",async t=>{
+  const f=setup(t,{rate:limited});
+  const ids=[202,37,129,1,81];
+  const samples=[
+    [{s:"A classmate did not reply.",t:"Maybe my message was annoying.",ids},"deepseek-flash"],
+    [{s:"课堂讨论时，我一时没想出答案。",t:"大家肯定觉得我准备得很差。",ids},"deepseek-v4-pro"],
+    [{s:"a".repeat(1200),t:"b".repeat(1200),ids},"deepseek-flash"]
+  ];
+  for(const [q,m] of samples) {
+    const {prompt,input}=await customRequest(q,m);
+    const r=await f.request(input);
+    const data=await check(r,200);
+    assert.equal(data.caseId,-1);assert.equal(data.model,m);
+    assert.equal(data.requestId,input.requestId);
+    assert.deepEqual(Object.keys(data).sort(),["caseId","model","requestId","text"]);
+    assert.equal(f.calls.at(-1).payload.prompt,prompt);
+    assert.equal(f.calls.at(-1).payload.model,m);
+    assert.equal(f.calls.at(-1).url,endpoint);
+    assert.ok(f.checks.at(-1).separate);
+    await check(await f.request(input),409,"duplicate");
+  }
+  assert.equal(f.calls.length,3);
+});
+test("no body, model, request or example substitutions after verification",async t=>{
+  const f=setup(t,{rate:limited});
+  const q={s:"My draft needs revision.",t:"That means my work is terrible.",ids:[1,2,3,4,5]};
+  const {input}=await customRequest(q);
+  const bad=[{custom:{...q,s:"Changed"}},{custom:{...q,t:"Edited"}},{custom:{...q,ids:[1,2,3,4,6]}},
+    {model:"deepseek-v4-pro"},{requestId:sample().requestId}];
+  for(const edit of bad)await check(await f.request({...input,...edit}),403,"verification_failed");
+  assert.equal(f.calls.length,0);
+  await check(await f.request(input),200);
+});
+test("malformed custom requests never reach a verification or model service",async t=>{
+  const f=setup(t,{rate:limited});
+  const s={s:"A",t:"B",ids:[1,5,8,41,299]};
+  const req=sample(-1);
+  for(const custom of [null,{},[],{...s,prompt:"not allowed"},{...s,options:[]},
+      {...s,s:"   "},{...s,t:"\u0000"},{...s,s:"a".repeat(1201)},{...s,t:{value:"B"}},
+      ...[[0,1,2,3,3],[0,1,2,3],[0,1,2,3,300],[0,1,2,3,-1],[0,1,2,3,"4"],[]].map(ids=>({...s,ids}))]){
+    await check(await f.request({...req,custom}),400,"invalid_request");
+  }
+  await check(await f.request({...req,custom:s,prompt:"X"}),400,"invalid_request");
+  await check(await f.request({...sample(3),custom:s}),400,"invalid_request");
+  assert.equal(f.checks.length+f.calls.length,0);
 });
 test("edge limiter also counts failed authentication",async t=>{
   const f=setup(t,{rate:{limit:3,period:60}});

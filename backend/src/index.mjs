@@ -1,10 +1,10 @@
-import prompts from "./cases.mjs";
-import { payload, PAGES_ORIGIN, ENDPOINT, MODELS } from "./contract.mjs";
+import prompts, { study } from "./cases.mjs";
+import { payload, PAGES_ORIGIN, ENDPOINT, MODELS, challengeData } from "./contract.mjs";
 import { validID } from "./quota.mjs";
 export { ClassLimit } from "./quota.mjs";
 
 const GENERATE = "/v1/reframe";
-const BODY_LIMIT = 2400;
+const BODY_LIMIT = 18_432;
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const jsonType = (s) => /^application\/json(?:\s*;\s*charset\s*=\s*"?utf-8"?)?$/i.test(s || "");
 
@@ -14,7 +14,7 @@ function ready(env) {
     /^[\x21-\x7e]{16,512}$/.test(key) && /^[\x21-\x7e]{16,512}$/.test(secret) &&
     key!==secret && !!env.REQUEST_LIMIT && !!env.CLASS_LIMIT;
 }
-async function verified(input,env,ip) {
+async function verified(input,env,ip,prompt) {
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),7000);
   try {
@@ -31,7 +31,7 @@ async function verified(input,env,ip) {
     }
     const v=await readLimited(r,8192);
     return v.success===true && v.hostname==="forest1207.github.io" && v.action==="cbt_reframe"
-      && v.cdata==="case_"+input.caseId+"_"+input.model+"_"+input.requestId;
+      && v.cdata===await challengeData(input.caseId,input.model,input.requestId,prompt);
   }catch{return false}
   finally{clearTimeout(timer)}
 }
@@ -82,11 +82,33 @@ async function readLimited(message, maxBytes) {
   } finally { reader.releaseLock(); }
 }
 
-function validCase(x) {
-  return x!==null && typeof x==="object" && !Array.isArray(x)
-    && Object.keys(x).sort().join(",")==="caseId,model,requestId,verification" && MODELS.includes(x.model)
-    && typeof x.verification==="string" && /^[\x21-\x7e]{1,2048}$/.test(x.verification)
-    && Number.isInteger(x.caseId) && x.caseId>=0 && x.caseId<prompts.length && validID(x.requestId);
+function hasFields(value,keys) {
+  return value!==null && typeof value==="object" && !Array.isArray(value)
+    && Object.keys(value).sort().join(",")===keys;
+}
+function validText(text) {
+  return typeof text==="string" && text.length>0 && text.length<=1200 && text===text.trim()
+    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cs}]/u.test(text);
+}
+function casePrompt(x) {
+  const custom=x?.caseId===-1;
+  const keys=custom?"caseId,custom,model,requestId,verification":"caseId,model,requestId,verification";
+  if (!hasFields(x,keys) || !MODELS.includes(x.model) || !validID(x.requestId)
+      || typeof x.verification!=="string" || !/^[\x21-\x7e]{1,2048}$/.test(x.verification)) return null;
+  if(!custom) return Number.isInteger(x.caseId) && x.caseId>=0 && x.caseId<prompts.length
+    ? prompts[x.caseId] : null;
+  if(!hasFields(x.custom,"ids,s,t")) return null;
+  const {s,t,ids}=x.custom;
+  if(!validText(s)||!validText(t)||!Array.isArray(ids)||ids.length!==5||new Set(ids).size!==5 ||
+     !ids.every(id=>Number.isInteger(id)&&id>=0&&id<study.items.length)) return null;
+  // Retrieved indices arrive in similarity order. The study reads the five rows
+  // in source order, using the first fixed selection for a new case.
+  const examples=[...ids].sort((a,b)=>a-b).map((id,i)=>{
+    const [situation,thought,responses]=study.items[id];
+    return "Situation: "+situation+"\nDistorted Thought: "+thought+
+      "\nRational Response: "+responses[study.selected[i]]+"\n\n";
+  });
+  return examples.join("")+"\n\nSituation: "+s+"\nDistorted Thought: "+t+"\nRational Response:";
 }
 function answer(data,env) {
   const ch = data?.choices?.[0], text = ch?.text;
@@ -98,14 +120,14 @@ function answer(data,env) {
   return line;
 }
 
-async function generate(input,env) {
+async function generate(input,env,prompt) {
   const controller = new AbortController();
   const timer = setTimeout(()=>controller.abort(),60_000);
   try {
     const result = await fetch(ENDPOINT,{
       method:"POST",redirect:"manual",signal:controller.signal,
       headers:{"Authorization":"Bearer "+env.DEEPSEEK_API_KEY,"Content-Type":"application/json"},
-      body:JSON.stringify(payload(prompts[input.caseId],input.model))
+      body:JSON.stringify(payload(prompt,input.model))
     });
     if (result.status!==200 || !jsonType(result.headers.get("Content-Type"))) {
       if (result.body) await result.body.cancel();
@@ -147,13 +169,14 @@ async function route(req,env) {
   let input;
   try { input = await readLimited(req,BODY_LIMIT); }
   catch(e) { return response(e instanceof RangeError ? 413 : 400,{error:"invalid_request"},true); }
-  if (!validCase(input)) return response(400,{error:"invalid_request"},true);
-  if (!(await verified(input,env,peer))) return response(403,{error:"verification_failed"},true);
+  const prompt=casePrompt(input);
+  if (!prompt) return response(400,{error:"invalid_request"},true);
+  if (!(await verified(input,env,peer,prompt))) return response(403,{error:"verification_failed"},true);
   const quota = env.CLASS_LIMIT.get(env.CLASS_LIMIT.idFromName("cbt-classroom"));
   const grant = await quota.reserve(input.requestId);
   if (grant.status===409) return response(409,{error:"duplicate"},true);
   if (grant.status!==200) return response(503,{error:"disabled"},true);
-  return generate(input,env);
+  return generate(input,env,prompt);
 }
 export default {
   async fetch(req,env) {

@@ -40,9 +40,9 @@ function create({enable=true,overrides={},reply,verifyReply,clockStep=0,rate=nul
         const obj=await r.json();
         const parts=obj.response.split(".");
         checks.push({separate:obj.secret===code&&!r.headers.has("Authorization")&&
-          !("prompt" in obj)&&!JSON.stringify(obj).includes(token)});
+          Object.keys(obj).every(key=>["response","secret","remoteip"].includes(key))&&!JSON.stringify(obj).includes(token)});
         const result={success:parts[0]==="test",hostname:"forest1207.github.io",
-          action:"cbt_reframe",cdata:"case_"+parts[1]+"_"+parts[2]+"_"+parts[3]};
+          action:"cbt_reframe",cdata:parts[1]?.startsWith("custom_") ? parts[1] : "case_"+parts[1]+"_"+parts[2]+"_"+parts[3]};
         return verifyReply ? verifyReply(result) : MockResponse.json(result);
       }
       const event={url:r.url, method:r.method, auth:r.headers.get("Authorization")==="Bearer "+token,
