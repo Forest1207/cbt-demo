@@ -18,6 +18,7 @@ const ico=(key)=>'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">'+({
 const ext=(url,name)=>'<a rel="noreferrer noopener" target="_blank" href="'+esc(url)+'">'+esc(name)+' ↗</a>';
 function op(id,label,icon){return '<button class="op" title="'+esc(label)+'" aria-label="'+esc(label)+'" id="'+id+'">'+ico(icon)+'</button>'}
 function dialog(title,body){
+ dismissPicker()
  $('dtitle').textContent=title;$('dbody').innerHTML=body;if(!$('panel').open)$('panel').showModal();$('panel').scrollTop=0;$('closePanel').focus({preventScroll:true})
 }
 function closeDialog(){if($('panel').open)$('panel').close()}
@@ -26,7 +27,7 @@ function toast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(
 function download(text,name,type='text/plain;charset=utf-8'){let u=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1500)}
 function txttable(head,rows){return '<table><thead><tr>'+head.map(s=>'<th scope="col">'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
 const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length,sd=xs=>{if(xs.length<2)return 0;let m=mean(xs);return Math.sqrt(xs.reduce((a,b)=>a+(b-m)**2,0)/(xs.length-1))},sum=xs=>xs.reduce((a,b)=>a+b,0);
-const fmt=(v,n=2)=>v.toFixed(n),pct=(v,n=1)=>(v*100).toFixed(n)+'%',opts=(labels,key,delta=0)=>labels.map((x,i)=>'<option value="'+(i+delta)+'" '+(key===i+delta?'selected':'')+'>'+esc(x)+'</option>').join('');
+const fmt=(v,n=2)=>v.toFixed(n),pct=(v,n=1)=>(v*100).toFixed(n)+'%';
 function verify(v,message){if(!v){throw new Error(message)}}
 function showFail(err){document.body.innerHTML='<main><h1>载入失败</h1><div>'+esc(err.message)+'</div></main>'}
 
@@ -285,13 +286,14 @@ function setup(name,nav){
  document.addEventListener('keydown',e=>{
   if(e.altKey||e.metaKey||e.ctrlKey||$('panel').open)return
   if(e.key==='Escape'&&narrow.matches&&document.body.classList.contains('sidebar-open')){sideOpen(false);$('showSide').focus();return}
-  if(e.target.matches('input,select,textarea,[contenteditable]'))return
+  if(e.target.closest('input,.picker-trigger,textarea,[contenteditable]'))return
   if(e.key.toLowerCase()==='f')$('fullscreen').click()
  })
  narrow.onchange=()=>sideOpen(!narrow.matches)
  sideOpen(!narrow.matches)
 }
 function sideOpen(open){
+ dismissPicker()
  document.body.classList.toggle('sidebar-collapsed',!narrow.matches&&!open)
  document.body.classList.toggle('sidebar-open',narrow.matches&&open)
  $('shade').hidden=!(narrow.matches&&open)
@@ -314,6 +316,168 @@ function syncSidebar(){
  $('crumbCase').textContent=dirty||chosen.index<0?'自拟案例':caseNames[chosen.index]
 }
 
+/* Shared select-only comboboxes. The popup lives outside the scrolling content pane. */
+const pickerNames={genCase:'切换案例',casePick:'切换情境',genModel:'选择模型'}
+function pickerLabel(id,value){
+ return id==='genModel'?apiModels[value]:value<0?'自拟案例':caseNames[value]
+}
+function pickerButton(id,value){
+ const variant=id==='genCase'?'case-select':id==='casePick'?'input-picker':'model-picker'
+ return '<button id="'+id+'" type="button" role="combobox" class="picker-trigger '+variant+'" aria-label="'+pickerNames[id]+'" aria-haspopup="listbox" aria-expanded="false" value="'+value+'"><span class="picker-value">'+esc(pickerLabel(id,value))+'</span>'+glyph('unfold')+'</button>'
+}
+function setPickerValue(control,value){
+ control.value=String(value)
+ control.querySelector('.picker-value').textContent=pickerLabel(control.id,value)
+}
+function pickerGroups(control){
+ if(control.id==='genModel')return [['',apiModels.map((_,i)=>i)]]
+ const groups=[['课堂案例',[5,6,7]],['作者样例',[0,1,2,3,4]]]
+ if(+control.value<0)groups.unshift(['',[-1]])
+ return groups
+}
+let activePicker=null
+function dismissPicker(restore=false){
+ const p=activePicker
+ if(!p)return
+ activePicker=null
+ p.control.setAttribute('aria-expanded','false')
+ p.control.removeAttribute('aria-activedescendant')
+ p.control.removeAttribute('aria-controls')
+ p.menu.remove()
+ if(restore&&p.control.isConnected)p.control.focus({preventScroll:true})
+}
+function markChoice(p,i,scroll){
+ p.index=i
+ const current=p.options[i]
+ p.options.forEach((opt,k)=>opt.classList.toggle('highlight',i===k))
+ p.control.setAttribute('aria-activedescendant',current.id)
+ if(scroll){
+  const box=current.getBoundingClientRect(),frame=p.menu.getBoundingClientRect()
+  if(box.top<frame.top+6)p.menu.scrollTop+=box.top-frame.top-6
+  if(box.bottom>frame.bottom-6)p.menu.scrollTop+=box.bottom-frame.bottom+6
+  if(i===0)p.menu.scrollTop=0
+ }
+}
+function placePicker(){
+ const p=activePicker
+ if(!p)return
+ const {menu,control}=p
+ if(!control.isConnected||control.disabled||!control.getClientRects().length){dismissPicker();return}
+ const rect=control.getBoundingClientRect(),vv=window.visualViewport
+ const inset=8,gap=5,x0=(vv?.offsetLeft||0)+inset,y0=(vv?.offsetTop||0)+inset
+ const x1=x0+(vv?.width||innerWidth)-2*inset,y1=y0+(vv?.height||innerHeight)-2*inset
+ if(rect.bottom<y0||rect.top>y1){dismissPicker();return}
+ const desired=control.id==='genModel'?208:232
+ const width=Math.min(x1-x0,Math.max(desired,rect.width))
+ const left=control.id==='genCase'?rect.right-width:rect.left
+ menu.style.width=Math.round(width)+'px'
+ menu.style.left=Math.round(Math.max(x0,Math.min(x1-width,left)))+'px'
+ const below=y1-rect.bottom-gap,above=rect.top-y0-gap
+ const ideal=Math.min(menu.scrollHeight+2,Math.max(184,(y1-y0)*.70),460)
+ const up=control.id==='genModel'?(above>=ideal||above>below):(below<ideal&&above>below)
+ menu.dataset.side=up?'above':'below'
+ menu.style.maxHeight=Math.floor(Math.min(ideal,Math.max(above,below,48),Math.max(48,up?above:below)))+'px'
+ const h=menu.offsetHeight
+ menu.style.top=Math.round(Math.max(y0,Math.min(y1-h,up?rect.top-h-gap:rect.bottom+gap)))+'px'
+ markChoice(p,p.index,true)
+}
+function chooseOption(p,option){
+ if(!option||p!==activePicker)return
+ const control=p.control,id=control.id,value=option.dataset.value
+ dismissPicker()
+ if(value!==control.value){
+  setPickerValue(control,+value)
+  control.dispatchEvent(new Event('change',{bubbles:true}))
+ }
+ $(id)?.focus({preventScroll:true})
+}
+function openPicker(control){
+ dismissPicker()
+ if(control.disabled||$('panel')?.open)return
+ const menu=document.createElement('div')
+ menu.id=control.id+'-choices'
+ menu.className='choice-menu'
+ menu.dataset.source=control.id
+ menu.setAttribute('role','listbox')
+ menu.setAttribute('aria-label',pickerNames[control.id])
+ menu.innerHTML=pickerGroups(control).map(([label,values],g)=>{
+  const section=label?'<div class="choice-group" role="group" aria-label="'+label+'"><div class="choice-heading" aria-hidden="true">'+label+'</div>':'<div class="choice-group" role="presentation">'
+  return section+values.map((v,k)=>'<div class="choice-item" id="'+menu.id+'-'+g+'-'+k+'" role="option" data-value="'+v+'" aria-selected="'+(v===Number(control.value))+'"><span>'+esc(pickerLabel(control.id,v))+'</span>'+ico('check')+'</div>').join('')+'</div>'
+ }).join('')
+ const options=qa('[role=option]',menu)
+ const p=activePicker={menu,control,options,index:Math.max(0,options.findIndex(opt=>opt.getAttribute('aria-selected')==='true')),prefix:'',lastKey:0}
+ control.setAttribute('aria-controls',menu.id)
+ control.setAttribute('aria-expanded','true')
+ control.focus({preventScroll:true})
+ document.body.appendChild(menu)
+ placePicker()
+ menu.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.target.closest('[role=option]'))e.preventDefault()})
+ menu.addEventListener('pointermove',e=>{
+  if(e.pointerType!=='mouse')return
+  const opt=e.target.closest('[role=option]')
+  if(opt&&p.options[p.index]!==opt)markChoice(p,options.indexOf(opt),false)
+ })
+ menu.addEventListener('click',e=>chooseOption(p,e.target.closest('[role=option]')))
+}
+function installPickers(){
+ document.addEventListener('click',e=>{
+  const control=e.target.closest('.picker-trigger')
+  if(!control)return
+  if(activePicker?.control===control)dismissPicker(true)
+  else openPicker(control)
+ })
+ const outside=e=>{
+  const p=activePicker
+  if(p&&!p.menu.contains(e.target)&&!p.control.contains(e.target))dismissPicker()
+ }
+ document.addEventListener('pointerdown',outside,true)
+ document.addEventListener('focusin',outside,true)
+ document.addEventListener('keydown',e=>{
+  const control=e.target.closest('.picker-trigger')
+  if(!control||e.isComposing||e.ctrlKey||e.metaKey)return
+  const key=e.key
+  if(key==='Tab'){dismissPicker();return}
+  const select=['ArrowDown','ArrowUp','Home','End','PageDown','PageUp'].includes(key)
+  const character=key.length===1&&key!==' '&&!e.altKey
+  if(!select&&!character&&!['Enter',' ','Escape','ArrowLeft','ArrowRight'].includes(key))return
+  if(key==='Escape'&&!activePicker)return
+  e.stopPropagation()
+  if(key==='ArrowLeft'||key==='ArrowRight')return
+  e.preventDefault()
+  if(key==='Escape'||(activePicker&&e.altKey&&key==='ArrowUp')){dismissPicker(true);return}
+  if((key===' '||key==='Enter')&&e.repeat)return
+  const wasOpen=activePicker?.control===control
+  if(!wasOpen)openPicker(control)
+  const p=activePicker
+  if(!p)return
+  if(key==='Enter'||key===' '){if(wasOpen)chooseOption(p,p.options[p.index]);return}
+  if(!wasOpen&&['ArrowDown','ArrowUp'].includes(key))return
+  let i=p.index
+  if(key==='Home')i=0
+  else if(key==='End')i=p.options.length-1
+  else if(key==='ArrowDown')i++
+  else if(key==='ArrowUp')i--
+  else if(key==='PageDown')i+=5
+  else if(key==='PageUp')i-=5
+  else if(character){
+   const now=performance.now()
+   p.prefix=(now-p.lastKey>700?'':p.prefix)+key.toLowerCase()
+   p.lastKey=now
+   const first=p.options.findIndex(opt=>opt.textContent.toLowerCase().startsWith(p.prefix))
+   if(first>=0)i=first
+  }
+  markChoice(p,Math.max(0,Math.min(p.options.length-1,i)),true)
+ },true)
+ document.addEventListener('scroll',e=>{
+  const p=activePicker
+  if(p&&e.target!==p.menu&&e.target.contains?.(p.control))placePicker()
+ },true)
+ window.addEventListener('resize',placePicker)
+ window.visualViewport?.addEventListener('resize',placePicker)
+ window.visualViewport?.addEventListener('scroll',placePicker)
+ window.addEventListener('blur',()=>dismissPicker())
+}
+
 const study=JSON.parse($('study-data').textContent),matrix=asFloats(study.matrix)
 const paper='https://aclanthology.org/2023.acl-long.555/',repository='https://github.com/behavioral-data/Cognitive-Reframing/tree/'+study.repo
 const modelURL='https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/'+study.model
@@ -324,6 +488,7 @@ const recordID=id=>'#'+String(id).padStart(3,'0')
 let refs,chosen,rank=0,view='search',draft,dirty=false,loading=false,validated=new Map(),auditRunning=false,sessionSeq=0
 const navItems=[['generate','认知重评'],['search','检索范例'],['prompt','模型输入'],['audit','复现核验']]
 function startDemo(){
+ installPickers()
  verify(study.items.length===300&&study.queries.length===8&&wordsMap.size===30522,'数据不完整。')
  refs=study.queries.map((x,i)=>referenceCase(i))
  setup('认知重评',navItems)
@@ -331,7 +496,7 @@ function startDemo(){
  $('reset').onclick=apiReset
  $('guide').onclick=showMethod
  document.addEventListener('keydown',e=>{
-  if(e.ctrlKey||e.metaKey||e.altKey||$('panel').open||e.target.closest('select,input,textarea,[contenteditable]'))return
+  if(e.ctrlKey||e.metaKey||e.altKey||$('panel').open||e.target.closest('.picker-trigger,input,textarea,[contenteditable]'))return
   if(view==='search'&&!dirty&&!loading&&!document.body.classList.contains('sidebar-open')&&['ArrowLeft','ArrowRight'].includes(e.key)){
    e.preventDefault();showRank((rank+(e.key==='ArrowLeft'?4:1))%5,true)
   }
@@ -345,7 +510,7 @@ function loadExample(i,page='search'){
 function show(next){
  if(loading||auditRunning){if(narrow.matches)sideOpen(false);toast('处理中');return}
  if(dirty&&(next==='prompt'||next==='generate')){if(narrow.matches)sideOpen(false);if(view!=='search')show('search');toast('请先检索');$('situation')?.focus();return}
- view=next;active(next)
+ dismissPicker();view=next;active(next)
  if(next==='search')renderSearch()
  if(next==='prompt')renderPrompt()
  if(next==='generate')renderApi()
@@ -353,11 +518,12 @@ function show(next){
  syncSidebar();$('stage').scrollTop=0;window.scrollTo({top:0,behavior:'instant'})
 }
 function renderSearch(){
+ dismissPicker()
  const i=chosen.index
  toolbar('<button class="outline" id="little">小林案例 '+ico('go')+'</button>')
  $('stage').innerHTML='<div class="bench"><section class="ask"><div class="row parthead"><h2>输入案例</h2><span class="soft" id="sourceLabel">'+(dirty?'已编辑':labelFor(i))+'</span></div>'+
- '<select id="casePick" aria-label="切换情境">'+((i<0||dirty)?'<option value="-1" selected>自拟案例</option>':'')+
- '<optgroup label="作者样例">'+opts(caseNames.slice(0,5),dirty?-1:i)+'</optgroup><optgroup label="课堂案例">'+opts(caseNames.slice(5),dirty?-1:i,5)+'</optgroup></select>'+
+ pickerButton('casePick',dirty?-1:i)+
+
  '<form id="query" autocomplete="off"><label for="situation">情境</label>'+
  '<textarea rows="3" spellcheck="false" autocapitalize="off" translate="no" maxlength="1200" id="situation" lang="en" required>'+esc(draft.s)+'</textarea>'+
  '<label for="thought">自动思维</label>'+
@@ -386,12 +552,12 @@ function editDraft(){
  if(now===dirty)return
  dirty=now;syncSidebar()
  if(now){
-  if(!$('casePick').querySelector('[value="-1"]'))$('casePick').prepend(new Option('自拟案例','-1'))
-  $('casePick').value='-1';$('sourceLabel').textContent='已编辑'
+
+  setPickerValue($('casePick'),-1);$('sourceLabel').textContent='已编辑'
   pendingPanel()
  }else{
-  $('casePick').value=String(chosen.index)
-  if(chosen.index>=0)$('casePick').querySelector('[value="-1"]')?.remove()
+  setPickerValue($('casePick'),chosen.index)
+
   $('sourceLabel').textContent=labelFor(chosen.index)
   showRank(rank)
  }
@@ -575,16 +741,16 @@ function renderApi(){
  const q=chosen,i=q.index,wire=apiPayload(apiInput(q)),next=i>=5?5+(i-4)%3:5
  const order=sortedIDs(q.ranked)
  const chips=order.map((id,j)=>'<button class="apitag" data-id="'+id+'" aria-label="范例 '+recordID(id)+' '+(q.selected[j]?'B':'A')+'">'+recordID(id)+'<span>'+(q.selected[j]?'B':'A')+'</span></button>').join('')
- const options=(i<0?'<option value="-1" selected>自拟案例</option>':'')+'<optgroup label="课堂案例">'+opts(caseNames.slice(5),i,5)+'</optgroup><optgroup label="作者样例">'+opts(caseNames.slice(0,5),i)+'</optgroup>'
+ dismissPicker()
  const b=$('stage')
  b.innerHTML='<div class="research-scroll"><div class="research-thread">'+
- '<section class="case-context"><div class="row"><div class="source">'+glyph('book')+' 情境</div><div class="case-tools"><label class="case-select"><span aria-hidden="true">'+esc(i<0?'自拟案例':caseNames[i])+'</span>'+glyph('unfold')+'<select id="genCase" aria-label="切换案例">'+options+'</select></label>'+iconButton('editCase','编辑案例','edit')+'</div></div>'+
+ '<section class="case-context"><div class="row"><div class="source">'+glyph('book')+' 情境</div><div class="case-tools">'+pickerButton('genCase',i)+''+iconButton('editCase','编辑案例','edit')+'</div></div>'+
  '<p class="situation" lang="en" translate="no">'+esc(q.s)+'</p></section>'+
  '<section class="research-user"><div class="thought-label">自动思维</div><div class="research-bubble" lang="en" translate="no">'+esc(q.t)+'</div><button class="txt" id="genNext">'+ico('reset')+(i>=5?'换个想法':'小林案例')+'</button></section>'+
  '<section class="research-reply"><div class="row refhead"><div class="source">'+glyph('aside')+'人工重评范例</div><button id="seeMatch" class="txt">原记录'+glyph('open')+'</button></div><div class="tagrow">'+chips+'</div><div id="referenceText" aria-live="polite"></div></section>'+
  '<section class="model-block"><div class="source">'+glyph('generate')+'DeepSeek</div><div id="generated" role="status" aria-live="polite">'+apiOutput()+'</div></section>'+
  '</div></div><div class="research-dock"><div class="research-composer"><div class="research-bar">'+
- '<div class="model-wrap"><select id="genModel" aria-label="选择模型">'+opts(apiModels,apiCfg.model)+'</select></div>'+
+ '<div class="model-wrap">'+pickerButton('genModel',apiCfg.model)+'</div>'+
  '<button class="txt" id="seeProtocol" title="生成参数" aria-label="生成参数">'+glyph('params')+'<span>参数</span></button>'+
  '<button class="primary" id="previewApi">'+ico('eye')+'预览请求</button></div></div></div>'
  apiCheck(apiInput(q),wire)
