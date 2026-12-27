@@ -109,7 +109,9 @@ async function generate(input,env) {
     });
     if (result.status!==200 || !jsonType(result.headers.get("Content-Type"))) {
       if (result.body) await result.body.cancel();
-      return response(502,{error:"model_unavailable"},true);
+      const reason=({400:"model_parameters",422:"model_parameters",401:"model_access",
+        402:"model_quota",403:"model_access",429:"model_busy"})[result.status];
+      return response(502,{error:reason||"model_unavailable"},true);
     }
     const data=await readLimited(result,65_536);
     if (data?.choices?.[0]?.finish_reason==="length")

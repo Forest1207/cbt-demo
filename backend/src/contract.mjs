@@ -12,7 +12,6 @@ export function payload(prompt) {
       { role: "user", content: prompt }
     ],
     top_p: 0.6,
-    chat_template_kwargs: {enable_thinking:false},
     max_tokens: MAX_TOKENS,
     stream: false
   };
