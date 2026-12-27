@@ -259,7 +259,7 @@ function setup(name,nav){
  '<button class="nav-action" id="newInput">'+glyph('newCase')+'自拟案例</button>'+
  '<div class="sidebar-scroll"><div class="collection-head">课堂案例</div>'+rows(5,8)+'<div class="collection-head">作者样例</div>'+rows(0,5)+'</div>'+
  '<div class="side-end"><button id="guide" aria-label="来源与许可"><span class="avatar">'+glyph('book')+'</span><span>Sharma et al.<small>ACL 2023</small></span>'+glyph('dots')+'</button></div></aside>'+
- '<main><header class="worktop">'+iconButton('showSide','展开侧栏','sidebar')+'<h1 id="sectionLabel"></h1><span class="crumb">'+glyph('next')+'</span><span id="crumbCase"></span><div class="spacer"></div><div id="moduleActions"></div><span class="api-mode" id="apiInfo"></span>'+iconButton('fullscreen','全屏','full')+'</header><div class="wrap" id="stage"></div></main>'+
+ '<main><header class="worktop">'+iconButton('showSide','展开侧栏','sidebar')+'<h1 id="sectionLabel"></h1><span class="crumb">'+glyph('next')+'</span><span id="crumbCase"></span><div class="spacer"></div><div id="moduleActions"></div>'+iconButton('fullscreen','全屏','full')+'</header><div class="wrap" id="stage"></div></main>'+
  '<dialog id="panel" aria-labelledby="dtitle"><div class="dhead"><h2 id="dtitle"></h2>'+iconButton('closePanel','关闭','close')+'</div><div id="dbody" class="dbody"></div></dialog><div id="toast" role="status" hidden></div>')
  for(const b of qa('[data-pick]'))b.onclick=()=>{if(!loading&&!auditRunning)loadExample(+b.dataset.pick,view==='audit'?'search':view)}
  $('newInput').onclick=()=>{
@@ -312,7 +312,6 @@ function syncSidebar(){
  for(let b of qa('[data-pick]'))b.setAttribute('aria-current',String(!dirty&&view!=='audit'&&+b.dataset.pick===chosen.index))
  $('newInput').setAttribute('aria-current',String(view!=='audit'&&(dirty||chosen.index===-1)))
  $('crumbCase').textContent=dirty||chosen.index<0?'自拟案例':caseNames[chosen.index]
- $('apiInfo').textContent=apiMode()
 }
 
 const study=JSON.parse($('study-data').textContent),matrix=asFloats(study.matrix)
@@ -550,7 +549,6 @@ function showMethod(){
 const apiURL='https://api.deepseek.com/beta/completions'
 const apiModels=['deepseek-flash','deepseek-v4-pro']
 const apiCfg={model:0}
-function apiMode(){return '本机预览'}
 function apiInput(q=chosen){
  const p=buildPrompt(q)
  return {index:q.index,model:apiModels[apiCfg.model],ids:q.ranked.map(x=>x[0]),s:q.s,t:q.t,prompt:p}
