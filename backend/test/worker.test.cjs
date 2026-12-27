@@ -91,7 +91,8 @@ test("all eight exact prompts, pinned route and no private headers or analysis r
     assert.equal(out.type,"application/json");
     assert.equal(out.payload.model,"intern-s2");
     assert.equal(out.payload.top_p,0.6);
-    assert.equal(out.payload.max_tokens,256);
+    assert.equal(out.payload.max_tokens,2048);
+    assert.deepEqual(out.payload.chat_template_kwargs,{enable_thinking:false});
     assert.equal(out.payload.stream,false);
     assert.equal(out.payload.messages.length,2);
     assert.equal(out.payload.messages[0].role,"system");
@@ -147,7 +148,7 @@ test("no redirects, retries, debugging payloads, secrets, incomplete answers or 
   for (const [i] of replies.entries()) {
     const req=sample();
     const r=await f.request(req), data=await check(r,502);
-    assert.ok(["model_unavailable","no_answer"].includes(data.error));
+    assert.ok(["model_unavailable","no_answer","answer_truncated"].includes(data.error));
     assert.deepEqual(Object.keys(data),["error"]);
     assert.equal(f.calls.length,i+1);
     await check(await f.request(req),409,"duplicate");

@@ -100,7 +100,7 @@ function answer(data,env) {
 
 async function generate(input,env) {
   const controller = new AbortController();
-  const timer = setTimeout(()=>controller.abort(),30_000);
+  const timer = setTimeout(()=>controller.abort(),60_000);
   try {
     const result = await fetch(ENDPOINT,{
       method:"POST",redirect:"manual",signal:controller.signal,
@@ -111,7 +111,10 @@ async function generate(input,env) {
       if (result.body) await result.body.cancel();
       return response(502,{error:"model_unavailable"},true);
     }
-    const text = answer(await readLimited(result,65_536),env);
+    const data=await readLimited(result,65_536);
+    if (data?.choices?.[0]?.finish_reason==="length")
+      return response(502,{error:"answer_truncated"},true);
+    const text = answer(data,env);
     if (!text) return response(502,{error:"no_answer"},true);
     return response(200,{caseId:input.caseId,requestId:input.requestId,model:MODEL,text},true);
   } catch {
